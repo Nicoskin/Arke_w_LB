@@ -40,6 +40,16 @@ fn by_size_descending() -> SortSpec {
     SortSpec::by(SortColumn::Size, false, false)
 }
 
+fn toggle_grouping(cx: &mut VisualTestContext) {
+    for selector in ["view-options", "vo-group-rows", "view-options"] {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let target = cx.debug_bounds(selector).expect("view option");
+        cx.simulate_click(target.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
+}
+
 fn two_folders() -> Arc<FakeFs> {
     let fs = FakeFs::new();
     fs.insert_dir(r"C:\a", vec![file("small.txt", 1), file("big.txt", 9)]);
@@ -65,6 +75,7 @@ fn view_and_sort_are_remembered_per_folder(cx: &mut TestAppContext) {
             column: SortColumn::Size,
             ascending: false,
             then: [None; 2],
+            group_rows: Some(false),
         })
     );
 
@@ -110,7 +121,7 @@ fn remembered_view_follows_the_folder_into_new_tabs(cx: &mut TestAppContext) {
     wait_until(cx, &second, "new tab", loaded(r"C:\t"));
     assert_eq!(view_mode(&second, cx), ViewMode::Icons);
 
-    // Another folder in a new tab: the defaults
+    // A subfolder opened directly in another tab inherits the parent's current view.
     first.update(cx, |_, cx| {
         cx.emit(ExplorerEvent::OpenInNewTab {
             path: PathBuf::from(r"C:\t\two"),
@@ -120,7 +131,43 @@ fn remembered_view_follows_the_folder_into_new_tabs(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let third = ws.update(cx, |ws, _| ws.active_view().clone());
     wait_until(cx, &third, "two in a new tab", loaded(r"C:\t\two"));
-    assert_eq!(view_mode(&third, cx), ViewMode::Details);
+    assert_eq!(view_mode(&third, cx), ViewMode::Icons);
+    assert!(remembered(cx, r"C:\t\two").is_none());
+}
+
+#[gpui::test]
+fn subfolders_inherit_grouping_and_sort_until_they_have_a_view_of_their_own(
+    cx: &mut TestAppContext,
+) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\project", vec![dir("assets"), dir("docs")]);
+    fs.insert_many(r"C:\project\assets", 2);
+    fs.insert_many(r"C:\project\docs", 2);
+    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\project");
+    wait_until(cx, &view, "project", loaded(r"C:\project"));
+    view.update(cx, |v, cx| v.set_sort(by_size_descending(), cx));
+    toggle_grouping(cx);
+
+    go(&view, cx, r"C:\project\assets");
+    assert_eq!(sort_of(&view, cx), (SortColumn::Size, false));
+    assert!(view.update(cx, |v, _| v.display.group_rows));
+    assert!(remembered(cx, r"C:\project\assets").is_none());
+    view.update(cx, |v, cx| {
+        v.set_sort(SortSpec::by(SortColumn::Name, true, false), cx);
+    });
+
+    go(&view, cx, r"C:\project");
+    toggle_grouping(cx);
+    view.update(cx, |v, cx| {
+        v.set_sort(SortSpec::by(SortColumn::Modified, true, false), cx)
+    });
+    go(&view, cx, r"C:\project\docs");
+    assert_eq!(sort_of(&view, cx), (SortColumn::Modified, true));
+    assert!(!view.update(cx, |v, _| v.display.group_rows));
+
+    go(&view, cx, r"C:\project\assets");
+    assert_eq!(sort_of(&view, cx), (SortColumn::Name, true));
+    assert!(view.update(cx, |v, _| v.display.group_rows));
 }
 
 /// Setting off: each tab keeps its own view and sort (carried from folder to folder, following
@@ -230,6 +277,7 @@ fn oldest_folder_is_forgotten_past_the_cap(cx: &mut TestAppContext) {
         column: SortColumn::Name,
         ascending: true,
         then: [None; 2],
+        group_rows: None,
     };
     cx.update(|_, cx| {
         FolderViewStore::global(cx).update(cx, |s, cx| {
@@ -262,6 +310,7 @@ fn folders_match_regardless_of_case_and_trailing_separators(cx: &mut TestAppCont
         column: SortColumn::Type,
         ascending: true,
         then: [None; 2],
+        group_rows: None,
     };
     cx.update(|_, cx| {
         FolderViewStore::global(cx)

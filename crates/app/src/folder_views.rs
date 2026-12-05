@@ -46,6 +46,8 @@ pub(crate) struct FolderView {
     pub(crate) ascending: bool,
     /// Further sort keys (Shift+click in the header).
     pub(crate) then: [Option<SortKey>; MAX_SORT_KEYS - 1],
+    /// Older records use the global grouping default.
+    pub(crate) group_rows: Option<bool>,
 }
 
 /// The key a folder is remembered under. Windows paths are case-insensitive and the same folder
@@ -113,6 +115,8 @@ struct StoredFolder {
     /// Secondary and tertiary sort keys; left out when there are none. Older Arke ignores it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     then_by: Vec<StoredKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    group_rows: Option<bool>,
 }
 
 /// A further sort key as stored.
@@ -225,6 +229,19 @@ impl FolderViews {
         Some(slot.view)
     }
 
+    /// The closest saved ancestor, counting a hit as a use of the ancestor.
+    fn inherited(&mut self, path: &Path) -> Option<FolderView> {
+        let key = folder_key(path);
+        let mut parent = arke_core::path::parent(Path::new(&key));
+        while let Some(path) = parent {
+            if let Some(view) = self.get(&path) {
+                return Some(view);
+            }
+            parent = arke_core::path::parent(&path);
+        }
+        None
+    }
+
     /// The remembered view for `path`, without counting it as a use.
     #[cfg(test)]
     pub(crate) fn peek(&self, path: &Path) -> Option<FolderView> {
@@ -285,6 +302,7 @@ impl FolderViews {
                         .flatten()
                         .map(|k| StoredKey::from_key(*k))
                         .collect(),
+                    group_rows: s.view.group_rows,
                 })
                 .collect(),
         }
@@ -303,6 +321,7 @@ impl FolderViews {
                     column: folder.sort_by.column(),
                     ascending: !folder.descending,
                     then: then_keys(folder.sort_by.column(), &folder.then_by),
+                    group_rows: folder.group_rows,
                 },
             );
         }
@@ -467,10 +486,16 @@ impl FolderViewStore {
         self.views.len()
     }
 
-    /// The remembered view for `path` (a use for the least-recently-used order). The new order is
-    /// only kept in memory until the next save: opening a folder alone doesn't write the file.
-    pub(crate) fn lookup(&mut self, path: &Path) -> Option<FolderView> {
-        self.views.get(path)
+    /// Use the folder's own view first, then its nearest saved ancestor when inheriting.
+    /// Opening a folder alone does not write the file or create a child record.
+    pub(crate) fn lookup(&mut self, path: &Path, inherit: bool) -> Option<FolderView> {
+        self.views.get(path).or_else(|| {
+            if inherit {
+                self.views.inherited(path)
+            } else {
+                None
+            }
+        })
     }
 
     /// The remembered view for `path` without touching the order.
@@ -545,6 +570,7 @@ mod tests {
             column,
             ascending,
             then: [None; MAX_SORT_KEYS - 1],
+            group_rows: None,
         }
     }
 
@@ -737,6 +763,7 @@ mod tests {
         let mut views = FolderViews::default();
         let small = FolderView {
             icons: IconSize::SMALL,
+            group_rows: Some(false),
             ..icons()
         };
         views.insert(Path::new(r"C:\pics"), small);

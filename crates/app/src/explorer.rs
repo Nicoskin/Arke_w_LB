@@ -1141,6 +1141,7 @@ impl Explorer {
                 settings.read(cx).settings.remember_folder_views && bench.is_none(),
                 folder_views.read(cx),
                 defaults,
+                settings.read(cx).settings.group_rows,
             ),
             display: DisplayPrefs::new(&settings.read(cx).settings),
             localized: localized_names::LocalizedNames::default(),
@@ -1309,10 +1310,6 @@ impl Explorer {
         self.display.show_extensions = settings.show_extensions;
         self.display.show_checkboxes = settings.show_checkboxes;
         self.display.status_chip = settings.status_chip;
-        if self.display.group_rows != settings.group_rows {
-            self.display.group_rows = settings.group_rows;
-            self.ensure_sorted(cx);
-        }
         self.display.show_thumbnails = settings.show_thumbnails;
         self.display.network_thumbnails = settings.network_thumbnails;
         self.display.place_names = settings.place_names.clone();
@@ -1328,6 +1325,7 @@ impl Explorer {
         // defaults follow and tabs changed by hand keep theirs.
         // Folder placement always follows the setting.
         let policy = self.folder_view_settings(settings.remember_folder_views);
+        self.folder_grouping_default(settings.group_rows, cx);
         let defaults = (settings.default_sort(), settings.default_view);
         if let Some((old_sort, old_view)) = self.folder_view.new_defaults(defaults) {
             use folder_view::DefaultsPolicy;

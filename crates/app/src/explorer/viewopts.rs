@@ -303,7 +303,17 @@ impl Explorer {
         let toggles: Vec<AnyElement> = choices
             .iter()
             .filter_map(|&choice| match choice {
-                Choice::Switch(switch) => Some(toggle_row(switch, &settings, mark(choice))),
+                Choice::Switch(switch) => {
+                    let on = if switch == ViewSwitch::GroupRows {
+                        self.display.group_rows
+                    } else {
+                        switch.on(&settings)
+                    };
+                    let view = cx.weak_entity();
+                    Some(toggle_row(switch, on, mark(choice), move |_, _, cx| {
+                        let _ = view.update(cx, |this, cx| this.flip_view_switch(switch, cx));
+                    }))
+                }
                 _ => None,
             })
             .collect();
@@ -517,7 +527,12 @@ fn density_block(density: Density, marks: [Mark; 3]) -> AnyElement {
 
 /// A switch row: label (and a one-line description), an optional shortcut, the switch.
 /// `(claim, ring)`: the keyboard is on the switch.
-fn toggle_row(switch: ViewSwitch, settings: &Settings, (claim, ring): Mark) -> AnyElement {
+fn toggle_row(
+    switch: ViewSwitch,
+    on: bool,
+    (claim, ring): Mark,
+    toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
+) -> AnyElement {
     let (id, label, desc, shortcut) = match switch {
         ViewSwitch::GroupRows => ("vo-group-rows", t!("settings.group_rows"), None, None),
         ViewSwitch::DetailsTree => (
@@ -539,7 +554,6 @@ fn toggle_row(switch: ViewSwitch, settings: &Settings, (claim, ring): Mark) -> A
             None,
         ),
     };
-    let on = switch.on(settings);
     // The switch is named after the row for screen readers (#322).
     let a11y = crate::a11y::active();
     let spoken = desc
@@ -575,12 +589,11 @@ fn toggle_row(switch: ViewSwitch, settings: &Settings, (claim, ring): Mark) -> A
                 })),
         )
         .children(shortcut.map(crate::components::Keycap::new))
-        .child(div().flex_none().child(crate::workspace::flyout_switch(
-            id,
-            on,
-            move |s| switch.flip(s),
-            claim,
-        )))
+        .child(
+            div()
+                .flex_none()
+                .child(crate::workspace::flyout_switch(id, on, toggle, claim)),
+        )
         .when(a11y, |d| d.child(crate::a11y::end_label_scope()))
         .into_any_element()
 }

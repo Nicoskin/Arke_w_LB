@@ -748,7 +748,10 @@ pub(crate) fn switch(
     on: bool,
     toggle: impl Fn(&mut Settings) + 'static,
 ) -> AnyElement {
-    switch_with(id, on, toggle, (true, false))
+    crate::components::Switch::new(id, on)
+        .key_stop()
+        .on_toggle(move |_, _, cx| set(cx, &toggle))
+        .into_any_element()
 }
 
 /// [`switch`] that Tab doesn't stop at and a click doesn't focus, for a flyout over the folder:
@@ -757,23 +760,12 @@ pub(crate) fn switch(
 pub(crate) fn flyout_switch(
     id: &'static str,
     on: bool,
-    toggle: impl Fn(&mut Settings) + 'static,
+    toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
     claim: bool,
 ) -> AnyElement {
-    switch_with(id, on, toggle, (false, claim))
-}
-
-/// `stop`: a Tab stop; `claim`: read as focused (see [`flyout_switch`]).
-fn switch_with(
-    id: &'static str,
-    on: bool,
-    toggle: impl Fn(&mut Settings) + 'static,
-    (stop, claim): (bool, bool),
-) -> AnyElement {
     crate::components::Switch::new(id, on)
-        .when(stop, crate::components::Switch::key_stop)
         .claim(claim)
-        .on_toggle(move |_, _, cx| set(cx, &toggle))
+        .on_toggle(toggle)
         .into_any_element()
 }
 

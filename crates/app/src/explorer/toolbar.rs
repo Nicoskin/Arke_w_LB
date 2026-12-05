@@ -519,7 +519,13 @@ impl Explorer {
             // The arrows move it.
             Choice::IconSize => {}
             Choice::Density(density) => change(cx, |s| s.density = density),
-            Choice::Switch(switch) => change(cx, |s| switch.flip(s)),
+            Choice::Switch(switch) => self.flip_view_switch(switch, cx),
+        }
+    }
+
+    pub(super) fn flip_view_switch(&mut self, switch: ViewSwitch, cx: &mut Context<Self>) {
+        if switch != ViewSwitch::GroupRows || !self.toggle_folder_grouping(cx) {
+            change(cx, |s| switch.flip(s));
         }
     }
 }

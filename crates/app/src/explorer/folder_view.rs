@@ -2,11 +2,12 @@
 //!
 //! Rules, with "Remember view for each folder" on:
 //! - Opening a folder (new tab, back/forward, path bar, sidebar, double-click) shows its remembered
-//!   view, icon size and sort, or the Settings defaults when it has none. Refreshing changes nothing.
-//! - Picking a view or sort records it for the folder shown. Leaving a folder records nothing.
+//!   view, icon size, sort and grouping. It inherits the nearest saved ancestor's view if it has
+//!   none of its own, then falls back to the Settings defaults. Refreshing changes nothing.
+//! - Picking a view, sort or grouping records it for the folder shown. Leaving records nothing.
 //! - Search results neither record nor apply: they aren't a folder.
 //! - Columns view is a way of browsing: moving to the parent, a subfolder or a sibling (what the
-//!   columns themselves do) keeps the columns and the sort instead of switching per folder.
+//!   columns themselves do) keeps the columns and the sort unless the target has its own view.
 //! - Downloads, with no remembered view, opens by Date modified, newest first, as in File Explorer
 //!   (found by its known folder, not its name). A view the user picked there always wins.
 //! - New defaults in Settings reach tabs showing a folder without a remembered view; remembered
@@ -34,6 +35,7 @@ struct Before {
     icons: IconSize,
     applied: bool,
     downloads: bool,
+    group_rows: Option<bool>,
 }
 
 /// Per-folder view bookkeeping carried by a navigation that hasn't finished yet.
@@ -70,6 +72,10 @@ pub(super) struct State {
     applied: bool,
     /// The current sort is the Downloads default (newest first): nothing remembered or picked
     downloads: bool,
+    /// Grouping from the current view. Old records and defaults leave it unset.
+    group_rows: Option<bool>,
+    /// Default grouping from Settings.
+    default_group_rows: bool,
     /// `FolderViewStore::resets` last seen
     resets: u64,
     /// The memory had finished loading when last seen
@@ -84,11 +90,14 @@ impl State {
         enabled: bool,
         store: &FolderViewStore,
         defaults: (SortSpec, ViewMode),
+        default_group_rows: bool,
     ) -> Self {
         Self {
             enabled,
             applied: false,
             downloads: false,
+            group_rows: None,
+            default_group_rows,
             resets: store.resets(),
             loaded: store.loaded(),
             defaults,
@@ -150,6 +159,7 @@ impl Explorer {
                 icons: self.icons.size,
                 applied: self.folder_view.applied,
                 downloads: self.folder_view.downloads,
+                group_rows: self.folder_view.group_rows,
             });
         self.apply_folder_view(path, cx);
         PendingView {
@@ -159,10 +169,15 @@ impl Explorer {
     }
 
     fn apply_folder_view(&mut self, target: &Path, cx: &mut Context<Self>) {
-        if !self.folder_view.enabled || self.columns_move(target) {
+        if !self.folder_view.enabled {
             return;
         }
-        let remembered = FolderViewStore::global(cx).update(cx, |s, _| s.lookup(target));
+        let columns_move = self.columns_move(target);
+        let remembered =
+            FolderViewStore::global(cx).update(cx, |s, _| s.lookup(target, !columns_move));
+        if columns_move && remembered.is_none() {
+            return;
+        }
         let (sort, view) = match remembered {
             Some(v) => (self.spec_of(v), v.view),
             None => self.unremembered_view(target),
@@ -172,6 +187,7 @@ impl Explorer {
         // Only the field: the listing about to be requested comes sorted this way, and the folder
         // being left shouldn't be re-sorted for the moment it stays on screen.
         self.sort = sort;
+        self.apply_folder_grouping(remembered.and_then(|v| v.group_rows));
         self.set_icon_size(remembered.map_or_else(IconSize::default, |v| v.icons));
         self.set_view_mode(view, cx);
     }
@@ -234,12 +250,13 @@ impl Explorer {
             self.folder_view.applied = before.applied;
             self.folder_view.downloads = before.downloads;
             self.sort = before.sort;
+            self.apply_folder_grouping(before.group_rows);
             self.set_icon_size(before.icons);
             self.set_view_mode(before.view, cx);
         }
     }
 
-    /// The user picked a view or sort: remember it for the folder shown.
+    /// The user picked a view, sort or grouping: remember it for the folder shown.
     pub(super) fn remember_folder_view(&mut self, cx: &mut Context<Self>) {
         if !self.folder_view.enabled || self.search.mode {
             return;
@@ -261,7 +278,9 @@ impl Explorer {
             column: self.sort.column,
             ascending: self.sort.ascending,
             then: self.sort.then,
+            group_rows: Some(self.display.group_rows),
         };
+        self.folder_view.group_rows = view.group_rows;
         FolderViewStore::global(cx).update(cx, |s, cx| s.record(&path, view, cx));
     }
 
@@ -273,6 +292,9 @@ impl Explorer {
             // Off: back to a view of the tab's own, nothing is "remembered" anymore
             self.folder_view.applied &= enabled;
             self.folder_view.downloads &= enabled;
+            if !enabled {
+                self.folder_view.group_rows = None;
+            }
         }
         match (self.folder_view.enabled, self.folder_view.applied) {
             (false, _) => DefaultsPolicy::FollowUnchanged,
@@ -280,6 +302,32 @@ impl Explorer {
             (true, false) => DefaultsPolicy::Follow,
             (true, true) => DefaultsPolicy::Keep,
         }
+    }
+
+    /// Toggle grouping in this folder, or let the caller use the global switch when appropriate.
+    pub(super) fn toggle_folder_grouping(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.folder_view.enabled || self.search.mode || self.display_path().is_none() {
+            return false;
+        }
+        self.apply_folder_grouping(Some(!self.display.group_rows));
+        self.remember_folder_view(cx);
+        self.ensure_sorted(cx);
+        cx.notify();
+        true
+    }
+
+    /// Apply a new default while keeping a folder's explicit grouping.
+    pub(super) fn folder_grouping_default(&mut self, grouped: bool, cx: &mut Context<Self>) {
+        self.folder_view.default_group_rows = grouped;
+        if self.apply_folder_grouping(self.folder_view.group_rows) {
+            self.ensure_sorted(cx);
+        }
+    }
+
+    fn apply_folder_grouping(&mut self, grouped: Option<bool>) -> bool {
+        self.folder_view.group_rows = grouped;
+        let grouped = grouped.unwrap_or(self.folder_view.default_group_rows);
+        std::mem::replace(&mut self.display.group_rows, grouped) != grouped
     }
 
     /// The memory was reset or finished loading.
@@ -301,7 +349,8 @@ impl Explorer {
                     .as_deref()
                     .map_or(self.folder_view.defaults, |p| self.unremembered_view(p));
                 self.folder_view.downloads = here.as_deref().is_some_and(|p| self.is_downloads(p));
-                self.show_view(sort, view, IconSize::default(), cx);
+                let regroup = self.apply_folder_grouping(None);
+                self.show_view(sort, view, IconSize::default(), regroup, cx);
             }
         }
         if loaded && !self.folder_view.loaded {
@@ -313,11 +362,12 @@ impl Explorer {
                 && !self.search.mode
                 && let Some(path) = self.display_path().map(Path::to_path_buf)
             {
-                if let Some(view) = store.update(cx, |s, _| s.lookup(&path)) {
+                if let Some(view) = store.update(cx, |s, _| s.lookup(&path, true)) {
                     self.folder_view.applied = true;
                     self.folder_view.downloads = false;
                     let sort = self.spec_of(view);
-                    self.show_view(sort, view.view, view.icons, cx);
+                    let regroup = self.apply_folder_grouping(view.group_rows);
+                    self.show_view(sort, view.view, view.icons, regroup, cx);
                 } else {
                     self.apply_downloads_default(cx);
                 }
@@ -362,9 +412,10 @@ impl Explorer {
         sort: SortSpec,
         view: ViewMode,
         icons: IconSize,
+        regroup: bool,
         cx: &mut Context<Self>,
     ) {
-        if sort != self.sort {
+        if sort != self.sort || regroup {
             self.apply_sort(sort, cx);
         }
         self.set_icon_size(icons);
