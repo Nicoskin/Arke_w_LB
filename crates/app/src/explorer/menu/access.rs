@@ -220,7 +220,7 @@ mod access_tests {
     use super::super::{MenuItem, action, decorate, item};
     use super::*;
 
-    const LOCALES: [&str; 7] = ["en", "zh-TW", "zh-CN", "de", "es", "pt-BR", "ja"];
+    const LOCALES: [&str; 8] = ["en", "zh-TW", "zh-CN", "de", "es", "pt-BR", "ja", "ru"];
 
     /// No key for these: every letter of their words was taken by something they share a menu
     /// with.
@@ -421,7 +421,7 @@ mod access_tests {
                         );
                         continue;
                     };
-                    let letter = letter.to_ascii_lowercase();
+                    let letter = letter.to_lowercase().next().expect("a letter");
                     // A row may share its letter with a top-row button: the letter only
                     // highlights the row (`access_hit`). Two rows or two buttons may not.
                     // ("New folder" is a row in the "New" menu.)
@@ -439,11 +439,13 @@ mod access_tests {
         }
     }
 
-    /// A letter that is not in its label would fall back to `(K)` after the text, which is right
-    /// but not what our own languages are meant to do: every Western letter is in its word.
+    /// Locales that underline access keys pick a letter from the label.
     #[test]
-    fn every_letter_of_a_western_language_is_in_its_label() {
-        for locale in ["en", "de", "es", "pt-BR"] {
+    fn underlined_access_keys_are_in_their_labels() {
+        for locale in LOCALES
+            .into_iter()
+            .filter(|locale| !writes_key_after(locale))
+        {
             for pair in LABELS.split_whitespace() {
                 let (name, label_key) = pair.split_once('=').expect("name=key");
                 let Some(letter) = letter(locale, name) else {
